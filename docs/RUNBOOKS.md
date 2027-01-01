@@ -128,3 +128,44 @@ Because SQLite enforces single-writer file locking:
 | `DatabaseIntegrityFailed` | Page | Filesystem or hardware corruption | Halt container, restore latest verified backup snapshot from S3, restart. |
 | `HighRequestLatency` | Warning | Long-running report or lock wait | Ensure all analytical queries run with `_pragma=query_only(1)` read connections. |
 
+---
+
+## 7. Alert Remediation Procedures
+
+### `HighHTTPErrorRate` (5xx > 5%)
+1. Check application logs: `docker logs --tail=100 aosphere | grep '"level":"ERROR"'`
+2. Filter logs by `request_id` from failing requests.
+3. Verify database health: `curl http://localhost:8080/readyz`
+
+### `GeneralLedgerImbalance`
+1. Query overall imbalance:
+   ```sql
+   SELECT SUM(CASE WHEN entry_type='debit' THEN amount_cents ELSE 0 END) -
+          SUM(CASE WHEN entry_type='credit' THEN amount_cents ELSE 0 END) AS imbalance_cents
+   FROM journal_lines;
+   ```
+2. Find mismatched entries:
+   ```sql
+   SELECT entry_id,
+          SUM(CASE WHEN entry_type='debit' THEN amount_cents ELSE 0 END) AS debits,
+          SUM(CASE WHEN entry_type='credit' THEN amount_cents ELSE 0 END) AS credits
+   FROM journal_lines
+   GROUP BY entry_id
+   HAVING debits != credits;
+   ```
+3. Post an adjusting entry via `ledger.PostJournalEntry` with explicit audit reasoning.
+
+### `OutboxDeadLettersDetected`
+1. Inspect dead-letter events: `curl -H "Authorization: Bearer <ADMIN_KEY>" http://localhost:8080/api/diagnostics/outbox`
+2. Confirm downstream webhook endpoints are reachable.
+3. Re-drive events once downstream service recovers.
+
+---
+
+## 8. Incident Postmortem Template
+When a P1/P2 incident occurs:
+1. **Summary:** Brief description of the failure and user impact.
+2. **Timeline:** Exact timestamps (UTC) of detection, response, mitigation, and resolution.
+3. **Root Cause:** 5-Whys analysis identifying the underlying technical or operational trigger.
+4. **Action Items:** P0/P1 corrective tasks with owners and due dates to prevent recurrence.
+

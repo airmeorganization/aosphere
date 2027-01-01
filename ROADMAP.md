@@ -455,19 +455,16 @@ sequenceDiagram
 
 ---
 
-## 6. Next Immediate Steps (Sprint Execution)
+## 6. v1.0.0 Release & Post-Launch Operations
 
-To immediately resolve the gaps identified during browser testing, development should proceed in the following sprint order:
+All 10 roadmap phases (including Phase 4 Option A + B) are implemented. Next operational milestones:
 
-1. **Sprint 1 (Phase 1 Fixes)**:
-   - Add `.theme-dark` CSS variable overrides in `web/css/style.css` so Dark Mode actually transforms the UI.
-   - Inject session token in `web/js/app.js` `executeManualToolCall()` to eliminate the 401 Unauthorized agent drawer error.
-   - Add responsive `@media` drawer to collapse sidebar on screens $< 768px$.
-   - Replace `loadAllData()` waterfall with granular entity reload.
-   - Add `<label for="...">` associations to all modal forms.
-2. **Sprint 2 (Phase 2 Full CRUD)**:
-   - Implement the interactive multi-line item invoice builder and quote-to-invoice UI button.
-   - Add SKU creation modal and direct PO generation form.
-3. **Sprint 3 (Phase 3 & 4 Core Invariants)**:
-   - Implement Goods Receipt Notes (GRN) and 3-way matching in `service` and `store`.
-   - Implement native PDF rendering for Invoices and Purchase Orders.
+1. **v1.0.0 Release Verification**:
+   - Confirm green Linux CI build, race detector, smoke tests, and `govulncheck` in `.github/workflows/ci.yml`.
+   - Publish cross-compiled static binaries and multi-arch distroless containers via tag `v1.0.0` (`.github/workflows/release.yml`).
+2. **Live Deployment Smoke Test**:
+   - Validate `docker compose up -d` with Caddy TLS termination, automated S3/R2 encrypted backups, and restore drill.
+   - Connect Claude Desktop / Cursor / Antigravity over MCP (SSE & Stdio) and verify RBAC + approval flows end to end.
+3. **Post-v1.0 Enhancements**:
+   - Evaluate retiring `aosphere_server.py` once all environments run the single Go binary.
+   - Add automated live FX feed sync, live Stripe API session creation (in addition to signed webhook settlement), and bank feed connectors (Plaid / GoCardless).
