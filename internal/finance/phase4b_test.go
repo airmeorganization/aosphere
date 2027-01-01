@@ -2,6 +2,7 @@ package finance_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,6 +11,23 @@ import (
 	"aosphere/internal/finance"
 	"aosphere/internal/ledger"
 )
+
+func initPhase4BTestDB(t *testing.T, name string) *sql.DB {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), name)
+	sqlDB, err := db.InitDB(dbPath, false)
+	if err != nil {
+		t.Fatalf("init db: %v", err)
+	}
+	if _, err := sqlDB.Exec(`INSERT OR IGNORE INTO organizations (id, name, slug) VALUES ('org_default', 'Test Org', 'test-org')`); err != nil {
+		t.Fatalf("seed org: %v", err)
+	}
+	if err := db.EnsureOrgFinanceDefaults(sqlDB, "org_default"); err != nil {
+		t.Fatalf("seed finance defaults: %v", err)
+	}
+	t.Cleanup(func() { sqlDB.Close() })
+	return sqlDB
+}
 
 func TestPhase4B_StripeAndLemonSqueezySignatures(t *testing.T) {
 	payload := []byte(`{"id":"evt_1","type":"checkout.session.completed"}`)
@@ -38,12 +56,7 @@ func TestPhase4B_StripeAndLemonSqueezySignatures(t *testing.T) {
 }
 
 func TestPhase4B_PaymentGatewayCheckoutAndIdempotency(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "pg_test.db")
-	sqlDB, err := db.InitDB(dbPath, false)
-	if err != nil {
-		t.Fatalf("init db: %v", err)
-	}
-	defer sqlDB.Close()
+	sqlDB := initPhase4BTestDB(t, "pg_test.db")
 
 	ctx := context.Background()
 	svc := finance.NewPaymentGatewayService(sqlDB)
@@ -116,12 +129,7 @@ func TestPhase4B_PaymentGatewayCheckoutAndIdempotency(t *testing.T) {
 }
 
 func TestPhase4B_MultiJurisdictionTaxEngine(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "tax_test.db")
-	sqlDB, err := db.InitDB(dbPath, false)
-	if err != nil {
-		t.Fatalf("init db: %v", err)
-	}
-	defer sqlDB.Close()
+	sqlDB := initPhase4BTestDB(t, "tax_test.db")
 
 	ctx := context.Background()
 	eng := finance.NewTaxEngine(sqlDB)
@@ -217,12 +225,7 @@ func TestPhase4B_BankReconciliationParsersAndAutoMatch(t *testing.T) {
 	}
 
 	// Full DB import + AutoMatch
-	dbPath := filepath.Join(t.TempDir(), "recon_test.db")
-	sqlDB, err := db.InitDB(dbPath, false)
-	if err != nil {
-		t.Fatalf("init db: %v", err)
-	}
-	defer sqlDB.Close()
+	sqlDB := initPhase4BTestDB(t, "recon_test.db")
 	ctx := context.Background()
 
 	_, _ = sqlDB.Exec(`INSERT INTO customers (id, org_id, name, email) VALUES ('cust_r', 'org_default', 'Recon Co', 'r@example.com')`)
@@ -252,12 +255,7 @@ func TestPhase4B_BankReconciliationParsersAndAutoMatch(t *testing.T) {
 }
 
 func TestPhase4B_FiscalPeriodsLockAndYearEndClose(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "fiscal_test.db")
-	sqlDB, err := db.InitDB(dbPath, false)
-	if err != nil {
-		t.Fatalf("init db: %v", err)
-	}
-	defer sqlDB.Close()
+	sqlDB := initPhase4BTestDB(t, "fiscal_test.db")
 	ctx := context.Background()
 
 	lgr := ledger.NewLedgerService(sqlDB)

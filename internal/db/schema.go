@@ -479,6 +479,9 @@ func SeedStarterData(db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("failed to seed organization: %w", err)
 	}
+	if err := EnsureOrgFinanceDefaults(db, "org_default"); err != nil {
+		return fmt.Errorf("failed to seed finance defaults: %w", err)
+	}
 
 	// Seed Company Profile
 	_, _ = db.Exec(`INSERT OR IGNORE INTO company_profiles (org_id, company_name, currency, timezone, tax_rate, address, phone, website, onboarding_completed)

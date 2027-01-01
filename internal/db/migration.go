@@ -1236,3 +1236,46 @@ func RunMigrations(db *sql.DB) error {
 
 	return nil
 }
+
+// EnsureOrgFinanceDefaults idempotently seeds standard accounts, multi-jurisdiction tax rules,
+// and default fiscal periods for an organization (safe to call after org creation on fresh DBs).
+func EnsureOrgFinanceDefaults(database *sql.DB, orgID string) error {
+	if orgID == "" {
+		orgID = "org_default"
+	}
+	stmts := []string{
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_1000_' || ?, ?, '1000', 'Operating Cash / Bank', 'asset', 'debit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_1100_' || ?, ?, '1100', 'Accounts Receivable (AR)', 'asset', 'debit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_1200_' || ?, ?, '1200', 'Inventory Asset', 'asset', 'debit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_2000_' || ?, ?, '2000', 'Accounts Payable (AP)', 'liability', 'credit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_2100_' || ?, ?, '2100', 'Sales Tax Payable', 'liability', 'credit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_2110_' || ?, ?, '2110', 'Goods Received Not Billed (GRNB)', 'liability', 'credit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_3000_' || ?, ?, '3000', 'Retained Earnings', 'equity', 'credit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_4000_' || ?, ?, '4000', 'Sales Revenue', 'revenue', 'credit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_5000_' || ?, ?, '5000', 'Cost of Goods Sold (COGS)', 'expense', 'debit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_5100_' || ?, ?, '5100', 'Operating Expenses', 'expense', 'debit', 1)`,
+		`INSERT OR IGNORE INTO accounts (id, org_id, code, name, type, normal_balance, is_active) VALUES ('acc_7000_' || ?, ?, '7000', 'Realized FX Gain/Loss', 'revenue', 'credit', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_us_ca_' || ?, ?, 'US-CA', 'California Sales Tax', 'sales_tax', 'US', 'CA', 825, 0, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_us_ny_' || ?, ?, 'US-NY', 'New York Sales Tax', 'sales_tax', 'US', 'NY', 888, 0, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_us_tx_' || ?, ?, 'US-TX', 'Texas Sales Tax', 'sales_tax', 'US', 'TX', 625, 0, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_eu_de_' || ?, ?, 'EU-DE', 'Germany VAT (Standard)', 'vat', 'DE', '', 1900, 1, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_eu_fr_' || ?, ?, 'EU-FR', 'France VAT (Standard)', 'vat', 'FR', '', 2000, 1, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_gb_vat_' || ?, ?, 'GB-VAT', 'United Kingdom VAT', 'vat', 'GB', '', 2000, 1, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_ca_on_' || ?, ?, 'CA-ON', 'Ontario HST', 'hst', 'CA', 'ON', 1300, 0, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_in_gst_' || ?, ?, 'IN-GST', 'India GST (Standard 18%)', 'gst', 'IN', '', 1800, 0, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_sg_gst_' || ?, ?, 'SG-GST', 'Singapore GST', 'gst', 'SG', '', 900, 0, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active) VALUES ('tax_au_gst_' || ?, ?, 'AU-GST', 'Australia GST', 'gst', 'AU', '', 1000, 0, '2024-01-01', 1)`,
+		`INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status) VALUES ('fp_2026_q1_' || ?, ?, '2026-Q1', 'quarter', '2026-01-01', '2026-03-31', 'open')`,
+		`INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status) VALUES ('fp_2026_q2_' || ?, ?, '2026-Q2', 'quarter', '2026-04-01', '2026-06-30', 'open')`,
+		`INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status) VALUES ('fp_2026_q3_' || ?, ?, '2026-Q3', 'quarter', '2026-07-01', '2026-09-30', 'open')`,
+		`INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status) VALUES ('fp_2026_q4_' || ?, ?, '2026-Q4', 'quarter', '2026-10-01', '2026-12-31', 'open')`,
+		`INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status) VALUES ('fp_2027_q1_' || ?, ?, '2027-Q1', 'quarter', '2027-01-01', '2027-03-31', 'open')`,
+		`INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status) VALUES ('fp_fy2026_' || ?, ?, 'FY2026', 'year', '2026-01-01', '2026-12-31', 'open')`,
+	}
+	for _, s := range stmts {
+		if _, err := database.Exec(s, orgID, orgID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
