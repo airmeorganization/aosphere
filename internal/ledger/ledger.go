@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	ErrUnbalancedEntry   = errors.New("unbalanced journal entry: debits must equal credits")
-	ErrAccountNotFound   = errors.New("ledger account not found")
+	ErrUnbalancedEntry    = errors.New("unbalanced journal entry: debits must equal credits")
+	ErrAccountNotFound    = errors.New("ledger account not found")
 	ErrEntryAlreadyPosted = errors.New("journal entry is already posted and immutable")
+	ErrPeriodLocked       = errors.New("fiscal period is locked or closed for posting")
 )
 
 // Account Types
@@ -133,6 +134,18 @@ func (l *LedgerService) PostJournalEntry(ctx context.Context, tx *sql.Tx, req Jo
 	postedAt := req.PostedAt
 	if postedAt.IsZero() {
 		postedAt = now
+	}
+
+	// 3b. Fiscal Period Lock Check (blocks backdated entries into locked/closed periods)
+	if req.SourceType != "year_end_close" {
+		postedDate := postedAt.Format("2006-01-02")
+		var lockedName, lockedStatus string
+		periodErr := tx.QueryRowContext(ctx,
+			`SELECT name, status FROM fiscal_periods WHERE org_id = ? AND status IN ('locked', 'closed') AND start_date <= ? AND end_date >= ? LIMIT 1`,
+			req.OrgID, postedDate, postedDate).Scan(&lockedName, &lockedStatus)
+		if periodErr == nil && lockedName != "" {
+			return nil, fmt.Errorf("%w: %s (%s) blocks entries dated %s", ErrPeriodLocked, lockedName, lockedStatus, postedDate)
+		}
 	}
 
 	// 4. Insert Journal Entry Header

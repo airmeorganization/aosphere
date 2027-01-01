@@ -174,6 +174,36 @@ func (b *BackupService) CreateEncryptedBackup(ctx context.Context, prefix, passp
 	return result, nil
 }
 
+// UploadBackupToCloud uploads an existing local snapshot file to the configured S3/R2 bucket.
+func (b *BackupService) UploadBackupToCloud(ctx context.Context, filename string) (string, error) {
+	fullPath := filepath.Join(b.backupDir, filename)
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		return "", fmt.Errorf("backup file not found: %w", err)
+	}
+
+	b.mu.RLock()
+	s3cfg := b.s3Config
+	b.mu.RUnlock()
+
+	if s3cfg.Bucket == "" || s3cfg.AccessKey == "" {
+		return "", fmt.Errorf("S3 cloud backup credentials are not configured")
+	}
+
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	s3Client := NewS3Client(s3cfg)
+	s3Key := fmt.Sprintf("backups/%s", filename)
+	if err := s3Client.PutObject(ctx, s3Key, f, info.Size(), "application/octet-stream"); err != nil {
+		return "", err
+	}
+	return s3Key, nil
+}
+
 // ListBackups scans the backup directory and returns all local snapshots sorted descending by time.
 func (b *BackupService) ListBackups() ([]BackupEntry, error) {
 	entries := []BackupEntry{}

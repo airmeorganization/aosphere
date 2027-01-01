@@ -999,6 +999,185 @@ var Migrations = []Migration{
 		CREATE INDEX IF NOT EXISTS idx_soc2_rev ON soc2_access_reviews(org_id, quarter);
 		`,
 	},
+	{
+		Version: 13,
+		Name:    "013_phase4b_payments_tax_reconciliation_fiscal",
+		SQL: `
+		-- 1. Payment Gateway Configurations (Stripe & Lemon Squeezy)
+		CREATE TABLE IF NOT EXISTS payment_gateway_configs (
+			id TEXT PRIMARY KEY,
+			org_id TEXT NOT NULL REFERENCES organizations(id),
+			provider TEXT NOT NULL, -- stripe, lemonsqueezy
+			api_key TEXT NOT NULL DEFAULT '',
+			publishable_key TEXT NOT NULL DEFAULT '',
+			webhook_secret TEXT NOT NULL DEFAULT '',
+			is_live BOOLEAN NOT NULL DEFAULT 0,
+			is_enabled BOOLEAN NOT NULL DEFAULT 1,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(org_id, provider)
+		);
+
+		CREATE TABLE IF NOT EXISTS payment_sessions (
+			id TEXT PRIMARY KEY,
+			org_id TEXT NOT NULL REFERENCES organizations(id),
+			invoice_id TEXT NOT NULL REFERENCES invoices(id),
+			provider TEXT NOT NULL,
+			session_id TEXT NOT NULL,
+			payment_url TEXT NOT NULL,
+			amount_cents INTEGER NOT NULL,
+			currency TEXT NOT NULL DEFAULT 'USD',
+			status TEXT NOT NULL DEFAULT 'pending', -- pending, completed, expired, failed
+			metadata_json TEXT NOT NULL DEFAULT '{}',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			completed_at DATETIME
+		);
+
+		CREATE TABLE IF NOT EXISTS webhook_events_processed (
+			id TEXT PRIMARY KEY,
+			org_id TEXT NOT NULL REFERENCES organizations(id),
+			provider TEXT NOT NULL,
+			event_id TEXT NOT NULL,
+			event_type TEXT NOT NULL,
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			processed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(provider, event_id)
+		);
+
+		-- 2. Configurable Multi-Jurisdiction Tax Rules (US Sales Tax, EU VAT, GST/HST)
+		CREATE TABLE IF NOT EXISTS tax_rules (
+			id TEXT PRIMARY KEY,
+			org_id TEXT NOT NULL REFERENCES organizations(id),
+			jurisdiction_code TEXT NOT NULL,
+			name TEXT NOT NULL,
+			tax_type TEXT NOT NULL, -- sales_tax, vat, gst, hst
+			country_code TEXT NOT NULL,
+			region_code TEXT NOT NULL DEFAULT '',
+			rate_basis_points INTEGER NOT NULL, -- e.g. 825 = 8.25%
+			reverse_charge_b2b BOOLEAN NOT NULL DEFAULT 0,
+			effective_from TEXT NOT NULL, -- YYYY-MM-DD
+			effective_to TEXT NOT NULL DEFAULT '', -- YYYY-MM-DD or empty for open-ended
+			is_active BOOLEAN NOT NULL DEFAULT 1,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+
+		-- 3. Bank Reconciliation & Statement Imports (CSV, OFX, QIF)
+		CREATE TABLE IF NOT EXISTS bank_statements (
+			id TEXT PRIMARY KEY,
+			org_id TEXT NOT NULL REFERENCES organizations(id),
+			account_code TEXT NOT NULL DEFAULT '1000',
+			filename TEXT NOT NULL,
+			format TEXT NOT NULL, -- csv, ofx, qif
+			transaction_count INTEGER NOT NULL DEFAULT 0,
+			matched_count INTEGER NOT NULL DEFAULT 0,
+			unmatched_count INTEGER NOT NULL DEFAULT 0,
+			uploaded_by TEXT NOT NULL DEFAULT 'system',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+
+		CREATE TABLE IF NOT EXISTS bank_transactions (
+			id TEXT PRIMARY KEY,
+			org_id TEXT NOT NULL REFERENCES organizations(id),
+			statement_id TEXT NOT NULL REFERENCES bank_statements(id),
+			account_code TEXT NOT NULL DEFAULT '1000',
+			tx_date TEXT NOT NULL, -- YYYY-MM-DD
+			description TEXT NOT NULL DEFAULT '',
+			reference TEXT NOT NULL DEFAULT '',
+			amount_cents INTEGER NOT NULL,
+			direction TEXT NOT NULL, -- credit (inflow), debit (outflow)
+			match_status TEXT NOT NULL DEFAULT 'unmatched', -- unmatched, matched, ignored
+			matched_type TEXT NOT NULL DEFAULT '', -- invoice, purchase_order, ledger_entry, rule
+			matched_id TEXT NOT NULL DEFAULT '',
+			matched_entry_id TEXT NOT NULL DEFAULT '',
+			match_confidence REAL NOT NULL DEFAULT 0.0,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			reconciled_at DATETIME
+		);
+
+		CREATE TABLE IF NOT EXISTS reconciliation_rules (
+			id TEXT PRIMARY KEY,
+			org_id TEXT NOT NULL REFERENCES organizations(id),
+			name TEXT NOT NULL,
+			pattern TEXT NOT NULL,
+			match_field TEXT NOT NULL DEFAULT 'description', -- description, reference
+			target_account_code TEXT NOT NULL,
+			priority INTEGER NOT NULL DEFAULT 100,
+			is_active BOOLEAN NOT NULL DEFAULT 1,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+
+		-- 4. Fiscal Periods & Year-End Close
+		CREATE TABLE IF NOT EXISTS fiscal_periods (
+			id TEXT PRIMARY KEY,
+			org_id TEXT NOT NULL REFERENCES organizations(id),
+			name TEXT NOT NULL,
+			period_type TEXT NOT NULL DEFAULT 'quarter', -- month, quarter, year
+			start_date TEXT NOT NULL, -- YYYY-MM-DD
+			end_date TEXT NOT NULL, -- YYYY-MM-DD
+			status TEXT NOT NULL DEFAULT 'open', -- open, locked, closed
+			locked_by TEXT NOT NULL DEFAULT '',
+			locked_at DATETIME,
+			closing_entry_id TEXT NOT NULL DEFAULT '',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(org_id, name)
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_payment_sessions_inv ON payment_sessions(org_id, invoice_id);
+		CREATE INDEX IF NOT EXISTS idx_payment_sessions_sid ON payment_sessions(session_id);
+		CREATE INDEX IF NOT EXISTS idx_tax_rules_lookup ON tax_rules(org_id, country_code, region_code, is_active);
+		CREATE INDEX IF NOT EXISTS idx_bank_tx_stmt ON bank_transactions(org_id, statement_id, match_status);
+		CREATE INDEX IF NOT EXISTS idx_fiscal_periods_org ON fiscal_periods(org_id, start_date, end_date);
+
+		-- Seed default multi-jurisdiction tax rules for every organization
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_us_ca_' || id, id, 'US-CA', 'California Sales Tax', 'sales_tax', 'US', 'CA', 825, 0, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_us_ny_' || id, id, 'US-NY', 'New York Sales Tax', 'sales_tax', 'US', 'NY', 888, 0, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_us_tx_' || id, id, 'US-TX', 'Texas Sales Tax', 'sales_tax', 'US', 'TX', 625, 0, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_eu_de_' || id, id, 'EU-DE', 'Germany VAT (Standard)', 'vat', 'DE', '', 1900, 1, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_eu_fr_' || id, id, 'EU-FR', 'France VAT (Standard)', 'vat', 'FR', '', 2000, 1, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_gb_vat_' || id, id, 'GB-VAT', 'United Kingdom VAT', 'vat', 'GB', '', 2000, 1, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_ca_on_' || id, id, 'CA-ON', 'Ontario HST', 'hst', 'CA', 'ON', 1300, 0, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_in_gst_' || id, id, 'IN-GST', 'India GST (Standard 18%)', 'gst', 'IN', '', 1800, 0, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_sg_gst_' || id, id, 'SG-GST', 'Singapore GST', 'gst', 'SG', '', 900, 0, '2024-01-01', 1 FROM organizations;
+
+		INSERT OR IGNORE INTO tax_rules (id, org_id, jurisdiction_code, name, tax_type, country_code, region_code, rate_basis_points, reverse_charge_b2b, effective_from, is_active)
+		SELECT 'tax_au_gst_' || id, id, 'AU-GST', 'Australia GST', 'gst', 'AU', '', 1000, 0, '2024-01-01', 1 FROM organizations;
+
+		-- Seed default fiscal periods
+		INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status)
+		SELECT 'fp_2026_q1_' || id, id, '2026-Q1', 'quarter', '2026-01-01', '2026-03-31', 'open' FROM organizations;
+
+		INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status)
+		SELECT 'fp_2026_q2_' || id, id, '2026-Q2', 'quarter', '2026-04-01', '2026-06-30', 'open' FROM organizations;
+
+		INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status)
+		SELECT 'fp_2026_q3_' || id, id, '2026-Q3', 'quarter', '2026-07-01', '2026-09-30', 'open' FROM organizations;
+
+		INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status)
+		SELECT 'fp_2026_q4_' || id, id, '2026-Q4', 'quarter', '2026-10-01', '2026-12-31', 'open' FROM organizations;
+
+		INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status)
+		SELECT 'fp_2027_q1_' || id, id, '2027-Q1', 'quarter', '2027-01-01', '2027-03-31', 'open' FROM organizations;
+
+		INSERT OR IGNORE INTO fiscal_periods (id, org_id, name, period_type, start_date, end_date, status)
+		SELECT 'fp_fy2026_' || id, id, 'FY2026', 'year', '2026-01-01', '2026-12-31', 'open' FROM organizations;
+		`,
+	},
 }
 
 // RunMigrations applies all pending migrations in sequential order

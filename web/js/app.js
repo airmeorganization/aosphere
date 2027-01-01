@@ -142,7 +142,10 @@ const app = {
   },
 
   setFinanceSubTab(subTab) {
-    this.activeFinanceSubTab = subTab;
+        this.activeFinanceSubTab = subTab;
+        if (['gateways', 'tax', 'reconciliation', 'fiscal'].includes(subTab)) {
+          this.ensurePhase4BData();
+        }
     this.render();
     if (window.lucide) lucide.createIcons();
   },
@@ -566,7 +569,10 @@ const app = {
   },
 
   setFinanceSubTab(subTab) {
-    this.activeFinanceSubTab = subTab;
+        this.activeFinanceSubTab = subTab;
+        if (['gateways', 'tax', 'reconciliation', 'fiscal'].includes(subTab)) {
+          this.ensurePhase4BData();
+        }
     this.render();
   },
 
@@ -1628,6 +1634,30 @@ const app = {
           <i data-lucide="refresh-cw" class="w-4 h-4"></i> Refresh Ledger
         </button>
       `;
+    } else if (subTab === 'gateways') {
+      actionButton = `
+        <button class="btn-press btn btn-secondary" onclick="app.ensurePhase4BData(true);">
+          <i data-lucide="refresh-cw" class="w-4 h-4"></i> Refresh Gateways
+        </button>
+      `;
+    } else if (subTab === 'tax') {
+      actionButton = `
+        <button class="btn-press btn btn-primary" onclick="app.openNewTaxRuleModal()">
+          <i data-lucide="plus" class="w-4 h-4"></i> Add Tax Rule
+        </button>
+      `;
+    } else if (subTab === 'reconciliation') {
+      actionButton = `
+        <button class="btn-press btn btn-primary" onclick="app.runBankAutoMatch()">
+          <i data-lucide="wand-2" class="w-4 h-4"></i> Auto-Match Transactions
+        </button>
+      `;
+    } else if (subTab === 'fiscal') {
+      actionButton = `
+        <button class="btn-press btn btn-primary" onclick="app.openNewFiscalPeriodModal()">
+          <i data-lucide="plus" class="w-4 h-4"></i> Add Fiscal Period
+        </button>
+      `;
     }
 
     let subTabContent = '';
@@ -1721,6 +1751,11 @@ const app = {
                       <button class="btn btn-secondary btn-sm" onclick="app.sendInvoiceEmailAction('${inv.id}')" title="Dispatch Client Self-Service Portal Email">
                         <i data-lucide="mail" class="w-3.5 h-3.5 text-blue-500"></i> Email Link
                       </button>
+                      ${inv.status !== 'paid' ? `
+                        <button class="btn btn-secondary btn-sm" onclick="app.createPaymentCheckout('${inv.id}', 'stripe')" title="Generate Stripe Checkout Link">
+                          <i data-lucide="credit-card" class="w-3.5 h-3.5 text-indigo-500"></i> Pay Link
+                        </button>
+                      ` : ''}
                     </div>
                   </td>
                 </tr>
@@ -2004,9 +2039,25 @@ const app = {
         <button class="subnav-pill ${subTab === 'ledger' ? 'active' : ''}" onclick="app.setFinanceSubTab('ledger')">
           <i data-lucide="book-open" class="w-4 h-4"></i> General Ledger & COA (${(this.data.accounts || []).length})
         </button>
+        <button class="subnav-pill ${subTab === 'gateways' ? 'active' : ''}" onclick="app.setFinanceSubTab('gateways')">
+          <i data-lucide="credit-card" class="w-4 h-4"></i> Gateways & Webhooks
+        </button>
+        <button class="subnav-pill ${subTab === 'tax' ? 'active' : ''}" onclick="app.setFinanceSubTab('tax')">
+          <i data-lucide="percent" class="w-4 h-4"></i> Tax Engine (${(this.data.taxRules || []).length})
+        </button>
+        <button class="subnav-pill ${subTab === 'reconciliation' ? 'active' : ''}" onclick="app.setFinanceSubTab('reconciliation')">
+          <i data-lucide="landmark" class="w-4 h-4"></i> Bank Reconciliation
+        </button>
+        <button class="subnav-pill ${subTab === 'fiscal' ? 'active' : ''}" onclick="app.setFinanceSubTab('fiscal')">
+          <i data-lucide="calendar-lock" class="w-4 h-4"></i> Fiscal Periods & Close
+        </button>
       </div>
 
-      ${subTabContent}
+      ${subTab === 'gateways' ? this.renderFinanceGateways() :
+        subTab === 'tax' ? this.renderFinanceTax() :
+        subTab === 'reconciliation' ? this.renderFinanceReconciliation() :
+        subTab === 'fiscal' ? this.renderFinanceFiscal() :
+        subTabContent}
     `;
   },
 
@@ -9207,6 +9258,348 @@ const app = {
     } catch (e) {
       this.showToast('Network error syncing to cloud: ' + e.message);
     }
+  },
+
+  // ---------------- Phase 4 Option B: Gateways, Tax, Reconciliation & Fiscal ----------------
+  getAuthHeaders() {
+    const token = this.apiKey || localStorage.getItem('aosphere_token') || '';
+    if (!token) return {};
+    return { 'Authorization': `Bearer ${token}`, 'X-API-Key': token };
+  },
+
+  async ensurePhase4BData(force = false) {
+    if (!force && this._p4bLoaded) return;
+    this._p4bLoaded = true;
+    const headers = this.getAuthHeaders();
+    try {
+      const [cfgs, sess, taxRules, stmts, txs, rules, periods] = await Promise.all([
+        fetch('/api/payments/config', { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/payments/sessions', { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/tax/rules', { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/reconciliation/statements', { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/reconciliation/transactions', { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/reconciliation/rules', { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/fiscal/periods', { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
+      ]);
+      this.data.paymentConfigs = Array.isArray(cfgs) ? cfgs : [];
+      this.data.paymentSessions = Array.isArray(sess) ? sess : [];
+      this.data.taxRules = Array.isArray(taxRules) ? taxRules : [];
+      this.data.bankStatements = Array.isArray(stmts) ? stmts : [];
+      this.data.bankTransactions = Array.isArray(txs) ? txs : [];
+      this.data.reconRules = Array.isArray(rules) ? rules : [];
+      this.data.fiscalPeriods = Array.isArray(periods) ? periods : [];
+      if (this.activeTab === 'finance') {
+        this.render();
+        if (window.lucide) lucide.createIcons();
+      }
+    } catch (e) {
+      console.error('Failed loading Phase 4B data:', e);
+    }
+  },
+
+  renderFinanceGateways() {
+    const cfgs = this.data.paymentConfigs || [];
+    const sessions = this.data.paymentSessions || [];
+    const stripe = cfgs.find(c => c.provider === 'stripe') || { provider: 'stripe', publishable_key: '', is_enabled: false, is_live: false };
+    const ls = cfgs.find(c => c.provider === 'lemonsqueezy') || { provider: 'lemonsqueezy', publishable_key: '', is_enabled: false, is_live: false };
+    return `
+      <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));">
+        <div class="stat-card mockup-item">
+          <h3 class="font-bold text-[15px] mb-2">Stripe Checkout & Webhooks</h3>
+          <p class="text-[12px] text-slate-500 mb-3">Webhook URL: <span class="mono-code">/api/webhooks/stripe</span></p>
+          <form onsubmit="app.saveGatewayConfig(event, 'stripe')" class="flex flex-col gap-2">
+            <input class="form-input" name="api_key" placeholder="Secret Key (sk_test_... or ********)" value="${stripe.api_key || ''}">
+            <input class="form-input" name="webhook_secret" placeholder="Webhook Secret (whsec_... or ********)" value="${stripe.webhook_secret || ''}">
+            <button type="submit" class="btn btn-primary btn-sm">Save Stripe Configuration</button>
+          </form>
+        </div>
+        <div class="stat-card mockup-item">
+          <h3 class="font-bold text-[15px] mb-2">Lemon Squeezy Checkout & Webhooks</h3>
+          <p class="text-[12px] text-slate-500 mb-3">Webhook URL: <span class="mono-code">/api/webhooks/lemonsqueezy</span></p>
+          <form onsubmit="app.saveGatewayConfig(event, 'lemonsqueezy')" class="flex flex-col gap-2">
+            <input class="form-input" name="api_key" placeholder="API Key (or ********)" value="${ls.api_key || ''}">
+            <input class="form-input" name="webhook_secret" placeholder="Signing Secret (or ********)" value="${ls.webhook_secret || ''}">
+            <button type="submit" class="btn btn-primary btn-sm">Save Lemon Squeezy Configuration</button>
+          </form>
+        </div>
+      </div>
+      <div class="table-container mockup-item" style="margin-top:20px;">
+        <div class="table-filter-bar"><span class="font-bold text-[13px]">Recent Checkout Sessions (${sessions.length})</span></div>
+        <table class="data-table">
+          <thead><tr><th>Session ID</th><th>Provider</th><th>Invoice</th><th>Amount</th><th>Status</th><th>Link</th></tr></thead>
+          <tbody>
+            ${sessions.map(s => `
+              <tr>
+                <td><span class="mono-code">${s.session_id}</span></td>
+                <td>${s.provider.toUpperCase()}</td>
+                <td><span class="mono-code">${s.invoice_id}</span></td>
+                <td><strong>${this.formatMoney((s.amount_cents || 0) / 100)}</strong></td>
+                <td><span class="badge">${s.status.toUpperCase()}</span></td>
+                <td><a href="${s.payment_url}" target="_blank" class="btn btn-secondary btn-sm">Open Checkout</a></td>
+              </tr>
+            `).join('') || '<tr><td colspan="6" class="text-center text-slate-400">No checkout sessions yet. Use "Pay Link" on any unpaid invoice.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  },
+
+  async saveGatewayConfig(ev, provider) {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const res = await fetch('/api/payments/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
+      body: JSON.stringify({
+        provider,
+        api_key: fd.get('api_key'),
+        webhook_secret: fd.get('webhook_secret'),
+        is_enabled: true,
+        is_live: false
+      })
+    });
+    if (res.ok) {
+      this.showToast(`${provider.toUpperCase()} gateway configuration saved`);
+      await this.ensurePhase4BData(true);
+    } else {
+      this.showToast('Failed saving gateway config: ' + await res.text());
+    }
+  },
+
+  async createPaymentCheckout(invoiceId, provider = 'stripe') {
+    const res = await fetch('/api/payments/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
+      body: JSON.stringify({ invoice_id: invoiceId, provider, currency: this.activeCurrency || 'USD' })
+    });
+    if (res.ok) {
+      const s = await res.json();
+      this.showToast(`Checkout link ready: ${s.session_id}`);
+      await this.ensurePhase4BData(true);
+    } else {
+      this.showToast('Checkout error: ' + await res.text());
+    }
+  },
+
+  renderFinanceTax() {
+    const rules = this.data.taxRules || [];
+    return `
+      <div class="stat-card mockup-item" style="margin-bottom:20px;">
+        <h3 class="font-bold text-[15px] mb-3">Quick Multi-Jurisdiction Tax Calculator</h3>
+        <form onsubmit="app.calculateTaxPreview(event)" style="display:flex; gap:10px; flex-wrap:wrap; align-items:end;">
+          <div><label class="text-[11px] font-bold">Subtotal</label><input class="form-input" name="subtotal" type="number" step="0.01" value="1000"></div>
+          <div><label class="text-[11px] font-bold">Country</label><input class="form-input" name="country" value="US" style="width:90px;"></div>
+          <div><label class="text-[11px] font-bold">Region/State</label><input class="form-input" name="region" value="CA" style="width:90px;"></div>
+          <div><label class="text-[11px] font-bold">VAT ID (B2B)</label><input class="form-input" name="vat_id" placeholder="DE123456789" style="width:150px;"></div>
+          <button type="submit" class="btn btn-primary btn-sm">Calculate Tax</button>
+          <span id="tax-calc-output" class="text-[13px] font-bold text-emerald-700"></span>
+        </form>
+      </div>
+      <div class="table-container mockup-item">
+        <table class="data-table">
+          <thead><tr><th>Jurisdiction</th><th>Name</th><th>Type</th><th>Rate</th><th>Reverse Charge</th><th>Effective From</th></tr></thead>
+          <tbody>
+            ${rules.map(r => `
+              <tr>
+                <td><span class="mono-code">${r.jurisdiction_code}</span></td>
+                <td><strong>${r.name}</strong></td>
+                <td>${r.tax_type.toUpperCase()}</td>
+                <td><strong>${(r.rate_percent ?? (r.rate_basis_points / 100)).toFixed(2)}%</strong></td>
+                <td>${r.reverse_charge_b2b ? 'B2B Eligible' : 'No'}</td>
+                <td class="text-slate-500">${r.effective_from}</td>
+              </tr>
+            `).join('') || '<tr><td colspan="6" class="text-center text-slate-400">No tax rules loaded.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  },
+
+  async calculateTaxPreview(ev) {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const subtotalCents = Math.round(parseFloat(fd.get('subtotal') || '0') * 100);
+    const vatId = (fd.get('vat_id') || '').trim();
+    const res = await fetch('/api/tax/calculate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
+      body: JSON.stringify({
+        subtotal_cents: subtotalCents,
+        country_code: fd.get('country'),
+        region_code: fd.get('region'),
+        is_b2b: vatId.length > 0,
+        customer_vat_id: vatId,
+        seller_country: 'US'
+      })
+    });
+    if (res.ok) {
+      const d = await res.json();
+      const el = document.getElementById('tax-calc-output');
+      if (el) el.textContent = `${d.jurisdiction_name}: Tax ${(d.tax_cents / 100).toFixed(2)} (${d.rate_percent.toFixed(2)}%) → Total ${(d.total_cents / 100).toFixed(2)}${d.reverse_charge_applied ? ' [Reverse Charge]' : ''}`;
+    }
+  },
+
+  openNewTaxRuleModal() {
+    const code = prompt('Country code (e.g. US, DE, IN):', 'US');
+    if (!code) return;
+    const region = prompt('Region/State (optional, e.g. WA):', '') || '';
+    const name = prompt('Tax rule name:', `${code}-${region} Sales Tax`);
+    const type = prompt('Type (sales_tax, vat, gst, hst):', 'sales_tax') || 'sales_tax';
+    const pct = parseFloat(prompt('Tax rate percentage (e.g. 9.25):', '8.25') || '0');
+    fetch('/api/tax/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
+      body: JSON.stringify({
+        country_code: code, region_code: region, name, tax_type: type,
+        rate_basis_points: Math.round(pct * 100), reverse_charge_b2b: type === 'vat'
+      })
+    }).then(r => {
+      if (r.ok) { this.showToast('Tax rule added'); this.ensurePhase4BData(true); }
+      else r.text().then(t => this.showToast('Error: ' + t));
+    });
+  },
+
+  renderFinanceReconciliation() {
+    const stmts = this.data.bankStatements || [];
+    const txs = this.data.bankTransactions || [];
+    return `
+      <div class="stat-card mockup-item" style="margin-bottom:20px;">
+        <h3 class="font-bold text-[15px] mb-2">Import Bank Statement (CSV, OFX, QIF)</h3>
+        <form onsubmit="app.importBankStatement(event)" class="flex flex-col gap-2">
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <select class="form-input" name="format" style="width:120px;">
+              <option value="csv">CSV</option><option value="ofx">OFX</option><option value="qif">QIF</option>
+            </select>
+            <input class="form-input" name="filename" value="bank_statement.csv" style="width:240px;">
+          </div>
+          <textarea class="form-input" name="content" rows="4" placeholder="date,description,amount,reference&#10;2026-11-01,Client Wire INV-2026-0001,1500.00,WIRE01"></textarea>
+          <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Import & Auto-Match</button>
+        </form>
+      </div>
+      <div class="table-container mockup-item" style="margin-bottom:16px;">
+        <div class="table-filter-bar"><span class="font-bold text-[13px]">Statements (${stmts.length})</span></div>
+        <table class="data-table">
+          <thead><tr><th>Filename</th><th>Format</th><th>Transactions</th><th>Matched</th><th>Unmatched</th></tr></thead>
+          <tbody>
+            ${stmts.map(s => `<tr><td><strong>${s.filename}</strong></td><td>${s.format.toUpperCase()}</td><td>${s.transaction_count}</td><td style="color:#059669;">${s.matched_count}</td><td style="color:#D97706;">${s.unmatched_count}</td></tr>`).join('') || '<tr><td colspan="5" class="text-center text-slate-400">No bank statements imported yet.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+      <div class="table-container mockup-item">
+        <div class="table-filter-bar"><span class="font-bold text-[13px]">Imported Bank Transactions (${txs.length})</span></div>
+        <table class="data-table">
+          <thead><tr><th>Date</th><th>Description</th><th>Ref</th><th>Direction</th><th>Amount</th><th>Match Status</th></tr></thead>
+          <tbody>
+            ${txs.map(t => `
+              <tr>
+                <td>${t.tx_date}</td>
+                <td>${t.description}</td>
+                <td><span class="mono-code">${t.reference || '-'}</span></td>
+                <td>${t.direction.toUpperCase()}</td>
+                <td><strong>${this.formatMoney((t.amount_cents || 0) / 100)}</strong></td>
+                <td><span class="badge">${t.match_status.toUpperCase()}${t.matched_type ? ' (' + t.matched_type + ')' : ''}</span></td>
+              </tr>
+            `).join('') || '<tr><td colspan="6" class="text-center text-slate-400">No bank transactions yet.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  },
+
+  async importBankStatement(ev) {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const res = await fetch('/api/reconciliation/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
+      body: JSON.stringify({
+        account_code: '1000',
+        filename: fd.get('filename'),
+        format: fd.get('format'),
+        content: fd.get('content'),
+        auto_match: true
+      })
+    });
+    if (res.ok) {
+      const d = await res.json();
+      this.showToast(`Imported ${d.statement.transaction_count} transactions (${d.auto_matched} auto-matched)`);
+      await this.ensurePhase4BData(true);
+    } else {
+      this.showToast('Import failed: ' + await res.text());
+    }
+  },
+
+  async runBankAutoMatch() {
+    const res = await fetch('/api/reconciliation/auto-match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
+      body: JSON.stringify({})
+    });
+    if (res.ok) {
+      const d = await res.json();
+      this.showToast(`Auto-matched ${d.matched_count} transaction(s)`);
+      await this.ensurePhase4BData(true);
+    }
+  },
+
+  renderFinanceFiscal() {
+    const periods = this.data.fiscalPeriods || [];
+    return `
+      <div class="table-container mockup-item">
+        <div class="table-filter-bar"><span class="font-bold text-[13px]">Fiscal Periods & Year-End Close (${periods.length})</span></div>
+        <table class="data-table">
+          <thead><tr><th>Period</th><th>Type</th><th>Start</th><th>End</th><th>Status</th><th>Closing Entry</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${periods.map(p => `
+              <tr>
+                <td><strong>${p.name}</strong></td>
+                <td>${p.period_type.toUpperCase()}</td>
+                <td>${p.start_date}</td>
+                <td>${p.end_date}</td>
+                <td><span class="badge">${p.status.toUpperCase()}</span></td>
+                <td><span class="mono-code">${p.closing_entry_id || '-'}</span></td>
+                <td style="display:flex; gap:6px;">
+                  ${p.status === 'open' ? `<button class="btn btn-secondary btn-sm" onclick="app.fiscalAction('lock', '${p.id}')">Lock</button>` : ''}
+                  ${p.status === 'locked' ? `<button class="btn btn-secondary btn-sm" onclick="app.fiscalAction('reopen', '${p.id}')">Reopen</button>` : ''}
+                  ${p.status !== 'closed' ? `<button class="btn btn-primary btn-sm" onclick="app.fiscalAction('close', '${p.id}')">Year-End Close</button>` : '<span class="text-slate-400 text-[12px]">Closed</span>'}
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="7" class="text-center text-slate-400">No fiscal periods found.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  },
+
+  async fiscalAction(action, periodId) {
+    const url = action === 'lock' ? '/api/fiscal/periods/lock' : action === 'reopen' ? '/api/fiscal/periods/reopen' : '/api/fiscal/year-end-close';
+    if (action === 'close' && !confirm('Execute Year-End Close? This zeroes Revenue & Expense accounts into Retained Earnings (3000) and permanently locks the period.')) return;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
+      body: JSON.stringify({ period_id: periodId })
+    });
+    if (res.ok) {
+      this.showToast(`Fiscal period ${action} succeeded`);
+      await this.ensurePhase4BData(true);
+    } else {
+      this.showToast('Fiscal action error: ' + await res.text());
+    }
+  },
+
+  openNewFiscalPeriodModal() {
+    const name = prompt('Period name (e.g. 2027-Q2):', '2027-Q2');
+    if (!name) return;
+    const start = prompt('Start date (YYYY-MM-DD):', '2027-04-01');
+    const end = prompt('End date (YYYY-MM-DD):', '2027-06-30');
+    fetch('/api/fiscal/periods', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
+      body: JSON.stringify({ name, period_type: 'quarter', start_date: start, end_date: end })
+    }).then(r => {
+      if (r.ok) { this.showToast('Fiscal period created'); this.ensurePhase4BData(true); }
+      else r.text().then(t => this.showToast('Error: ' + t));
+    });
   },
 
   // ---------------- Toast Notifications ----------------

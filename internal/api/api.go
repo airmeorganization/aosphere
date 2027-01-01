@@ -3275,4 +3275,7 @@ func (a *API) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/backup/restore", a.HandleBackupRestore)
 	mux.HandleFunc("/api/backup/cloud-sync", a.HandleBackupCloudSync)
 	mux.HandleFunc("/api/backup/config", a.HandleBackupConfig)
+
+	// ----------------- PHASE 4 OPTION B: GATEWAYS, TAX, RECONCILIATION & FISCAL -----------------
+	a.registerFinancePhase4BRoutes(mux)
 }

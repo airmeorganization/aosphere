@@ -223,15 +223,15 @@ sequenceDiagram
 
 **Goal:** Deliver enterprise-grade financial capabilities with pixel-perfect PDFs, gateway webhooks, and comprehensive accounting.
 
-#### Checklist (Phase 4 Option A - Complete)
+#### Checklist (8/8 COMPLETED — Phase 4 Option A + Option B)
 - [x] **Native Server-Side Vector PDF Document Generator**:
   - High-performance, pure Go zero-dependency vector PDF 1.4 rendering for Customer Invoices, Purchase Orders, and Credit Notes (`internal/pdf/pdf.go`).
   - Customizable company branding, metadata cards, itemized tables, totals boxes, and audit hashes.
   - REST endpoints: `GET /api/invoices/pdf`, `GET /api/purchase-orders/pdf`, and `GET /api/credit-notes/pdf`.
-- [ ] **Payment Gateway Integration (Stripe & Lemon Squeezy)**:
-  - Generate secure Stripe Checkout / Payment Link sessions from invoice records.
-  - Secure webhook endpoint (`/api/webhooks/stripe`) with cryptographic signature verification.
-  - Webhook automations: On `checkout.session.completed`, automatically mark invoice as `paid` and post balanced double-entry ledger entry.
+- [x] **Payment Gateway Integration (Stripe & Lemon Squeezy)**:
+  - Zero-dependency checkout session & payment link generation (`internal/finance/payments.go`, `POST /api/payments/checkout`, `GET /api/payments/sessions`, `GET/POST /api/payments/config` with secret redaction).
+  - Public webhook endpoints (`/api/webhooks/stripe`, `/api/webhooks/lemonsqueezy`) with constant-time HMAC-SHA256 signature verification, timestamp replay tolerance, and event idempotency (`webhook_events_processed` table).
+  - Webhook automations: On `checkout.session.completed` / `order_created`, automatically mark invoice as `paid` and post balanced double-entry ledger entry.
 - [x] **Credit Notes, Refunds & Reversals**:
   - Issue full or partial credit notes against customer invoices (`credit_notes` table and `IssueCreditNote` service).
   - Post strict double-entry ledger reversals: Debit Sales Revenue (4000) / Sales Tax Payable (2100), Credit Accounts Receivable (1100).
@@ -240,20 +240,20 @@ sequenceDiagram
   - 37 Asian and global currencies across South Asia (INR, PKR, BDT, LKR, NPR, BTN, MVR, AFN), East Asia (JPY, CNY, HKD, TWD, KRW, MOP, MNT), Southeast Asia (SGD, MYR, THB, IDR, PHP, VND, KHR, LAK, MMK, BND), Middle East (AED, SAR, QAR, KWD, BHD, OMR, JOD, ILS), Central Asia (KZT, UZS), and Global (USD, EUR, GBP, CAD, AUD).
   - Indian numbering system formatting (Lakhs & Crores, e.g. `₹1,25,000.00`) and zero-decimal currency support.
   - Historical and live FX rates table (`exchange_rates`), global currency picker in UI header, and endpoints `GET /api/currencies`, `POST /api/currencies/rate`.
-- [ ] **Configurable Multi-Jurisdiction Tax Engine**:
-  - Support US Sales Tax (state/county rules), EU VAT (reverse charge handling), and GST/HST.
-  - Effective-dated tax rates applied automatically based on customer delivery address.
+- [x] **Configurable Multi-Jurisdiction Tax Engine**:
+  - Supports US Sales Tax (state/region rules), EU VAT (B2B cross-border reverse charge), and GST/HST (`internal/finance/tax.go`, `GET/POST /api/tax/rules`, `POST /api/tax/calculate`).
+  - Effective-dated tax rates seeded for US-CA, US-NY, US-TX, EU-DE, EU-FR, GB-VAT, CA-ON, IN-GST, SG-GST, and AU-GST.
 - [x] **Complete Chart of Accounts & Sub-Ledgers**:
   - Pre-packaged standard Chart of Accounts (1000 Bank, 1100 AR, 1200 Inventory, 2000 AP, 2100 Tax, 4000 Revenue, 5000 COGS, 5100 Landed Cost, 7000 FX Gain/Loss).
   - Live Trial Balance invariant validation (`Debits = Credits`), Chart of Accounts table, and live journal entries stream.
-- [ ] **Bank Reconciliation & Statement Import**:
-  - Support statement upload in standard formats (OFX, QIF, CSV).
-  - Automated rule-based matching between bank transactions and open ledger entries.
-- [ ] **Fiscal Periods & Year-End Close Automation**:
-  - Lock accounting periods to prevent backdated edits to closed quarters.
-  - Year-end closing journal entry: zero out Revenue and Expense accounts into Retained Earnings.
+- [x] **Bank Reconciliation & Statement Import**:
+  - Zero-dependency parsers for CSV, OFX (`<STMTTRN>`), and QIF (`!Type:Bank`) bank statements (`internal/finance/reconciliation.go`).
+  - Automated rule-based & invoice/PO amount/reference matching (`POST /api/reconciliation/import`, `/auto-match`, `/match`, `GET/POST /api/reconciliation/rules`).
+- [x] **Fiscal Periods & Year-End Close Automation**:
+  - Period locking enforced directly inside `ledger.PostJournalEntry` (`ErrPeriodLocked`) to prevent backdated edits to locked/closed quarters (`internal/finance/fiscal.go`, `GET/POST /api/fiscal/periods`, `/lock`, `/reopen`).
+  - Year-end closing journal entry (`POST /api/fiscal/year-end-close`): zeroes out Revenue and Expense accounts into Retained Earnings (`3000`) while maintaining strict double-entry balance.
 
-> **Exit Gate (Phase 4 Option A):** Native vector PDFs for Invoices, Purchase Orders, and Credit Notes generate instantly with zero external dependencies; Chart of Accounts and General Ledger maintain mathematical double-entry balance; Credit Notes issue with automated revenue reversal; Indian Rupee (`INR` - ₹) and all 37 Asian currencies format and convert seamlessly across the platform. (VERIFIED)
+> **Exit Gate (Phase 4 Full — Option A + B):** Native vector PDFs, double-entry General Ledger, Credit Notes, 37 Asian/global currencies (`INR` ₹), Stripe/Lemon Squeezy signed webhooks, multi-jurisdiction effective-dated tax engine, CSV/OFX/QIF bank reconciliation, and fiscal period locking with Year-End Close are all implemented in Go with Web UI sub-tabs and unit tests (`internal/finance/phase4b_test.go`). Go build, `go vet`, and test compilation pass; runtime test execution on Linux/CI is next due to Windows 11 Smart App Control blocking local unsigned `.test.exe` binaries.
 
 ---
 
